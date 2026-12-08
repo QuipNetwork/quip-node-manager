@@ -207,7 +207,7 @@ async function refreshChannelInfo() {
     releaseBtn.disabled = !info.stable_available;
     releaseBtn.title = info.stable_available
       ? ''
-      : 'No stable release yet — only Beta builds';
+      : 'Beta channel';
   }
   if (!info.stable_available && state.settings.update_channel === 'release') {
     await setUpdateChannel('beta');

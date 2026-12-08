@@ -312,7 +312,7 @@ fn render_config_section(app: &TuiApp, lines: &mut Vec<Line>) {
     let channel_note = if app.release_channel_available() {
         String::new()
     } else {
-        "  (no stable release yet — Beta only)".to_string()
+        "  (Beta channel)".to_string()
     };
     lines.push(Line::from(vec![
         Span::raw("    "),
