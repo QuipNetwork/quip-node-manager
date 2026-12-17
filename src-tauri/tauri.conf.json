@@ -4,7 +4,11 @@
   "version": "0.4.2",
   "identifier": "network.quip.node-manager",
   "build": {
-    "frontendDist": "../src"
+    "frontendDist": "../src",
+    "runner": {
+      "cmd": "cargo",
+      "args": ["--locked"]
+    }
   },
   "app": {
     "withGlobalTauri": true,
