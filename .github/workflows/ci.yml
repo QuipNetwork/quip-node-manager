@@ -1,0 +1,613 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "**"
+  workflow_dispatch:
+    inputs:
+      sign_windows:
+        description: Sign the Windows executable with eSigner
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  changes:
+    name: changed paths
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, linux, amd64, docker]
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.filter.outputs.tag }}
+      app: ${{ steps.filter.outputs.app }}
+      rust: ${{ steps.filter.outputs.rust }}
+      shell: ${{ steps.filter.outputs.shell }}
+      powershell: ${{ steps.filter.outputs.powershell }}
+      windows_sign: ${{ steps.filter.outputs.windows_sign }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          tag=false
+          app=false
+          rust=false
+          shell=false
+          powershell=false
+          windows_sign=false
+          if [ "$REF_TYPE" = "tag" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            tag=false
+            app=true
+            rust=true
+            shell=true
+            powershell=true
+            windows_sign=true
+            if [ "$REF_TYPE" = "tag" ]; then
+              tag=true
+            fi
+          else
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              git fetch origin "$BASE_REF"
+              files=$(git diff --name-only "origin/${BASE_REF}...HEAD")
+            elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+              files=$(git diff --name-only "${BEFORE}" HEAD)
+            else
+              files=$(git diff --name-only HEAD~1 HEAD || git ls-files)
+            fi
+            printf '%s\n' "$files" > "${RUNNER_TEMP}/changed.txt"
+            if grep -Eq '^(src/|src-tauri/|package\.json|bun\.lock)' "${RUNNER_TEMP}/changed.txt"; then
+              app=true
+            fi
+            if grep -Eq '^(src-tauri/|\.gitlab-ci\.yml|\.github/workflows/)' "${RUNNER_TEMP}/changed.txt"; then
+              rust=true
+            fi
+            if grep -Eq '^(scripts/.*\.sh|\.gitlab-ci\.yml|\.github/)' "${RUNNER_TEMP}/changed.txt"; then
+              shell=true
+            fi
+            if grep -Eq '^(scripts/|\.gitlab-ci\.yml|\.github/)' "${RUNNER_TEMP}/changed.txt"; then
+              powershell=true
+            fi
+            if grep -Eq '^(src/|src-tauri/|package\.json|bun\.lock|scripts/sign-windows\.sh|scripts/verify-windows-signing\.sh)' "${RUNNER_TEMP}/changed.txt"; then
+              windows_sign=true
+            fi
+          fi
+          {
+            echo "tag=${tag}"
+            echo "app=${app}"
+            echo "rust=${rust}"
+            echo "shell=${shell}"
+            echo "powershell=${powershell}"
+            echo "windows_sign=${windows_sign}"
+          } >> "$GITHUB_OUTPUT"
+
+  verify-tag-signature:
+    name: verify tag signature
+    if: >-
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      startsWith(github.ref, 'refs/tags/')
+    runs-on: [self-hosted, linux, amd64, docker]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify tag
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh \
+            -e TAG="$GITHUB_REF_NAME" \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            alpine:3.22 -c '
+              set -eu
+              apk add --no-cache git openssh-keygen
+              git config --global --add safe.directory /src
+              git config gpg.ssh.allowedSignersFile .gitlab/allowed-signers
+              git fetch --no-tags --depth 1 origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
+              kind=$(git cat-file -t "$TAG" 2>/dev/null || true)
+              if [ "$kind" != "tag" ]; then
+                echo "$TAG is a lightweight tag. It carries no signature. Tag with git tag -s." >&2
+                exit 1
+              fi
+              git verify-tag "$TAG"
+              echo "Commit signatures reachable from $TAG (report only):"
+              git log --format="%h %G? %an <%ae> %s" -n 20 "$TAG"
+            '
+
+  rustfmt:
+    name: rustfmt
+    needs: changes
+    if: >-
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.rust == 'true'
+    runs-on: [self-hosted, linux, amd64, docker]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check formatting
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            rust:slim -c '
+              set -eu
+              rustup component add rustfmt
+              cargo fmt --manifest-path src-tauri/Cargo.toml --check
+            '
+
+  shellcheck:
+    name: shellcheck
+    needs: changes
+    if: >-
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.shell == 'true'
+    runs-on: [self-hosted, linux, amd64, docker]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run shellcheck
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint shellcheck \
+            -v "${GITHUB_WORKSPACE}:/mnt" -w /mnt \
+            koalaman/shellcheck-alpine:v0.11.0 \
+            scripts/*.sh .github/scripts/*.sh
+
+  powershell:
+    name: powershell
+    needs: changes
+    if: >-
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.result == 'success' &&
+      needs.changes.outputs.powershell == 'true'
+    runs-on: [self-hosted, linux, amd64, docker]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint and test
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint pwsh \
+            -v "${GITHUB_WORKSPACE}:/mnt" -w /mnt \
+            mcr.microsoft.com/powershell:7.5-debian-12 \
+            -NoLogo -NoProfile -Command "Install-Module -Name PSScriptAnalyzer -RequiredVersion 1.25.0 -Force -Scope CurrentUser; Install-Module -Name Pester -RequiredVersion 6.2.0 -Force -Scope CurrentUser; Invoke-ScriptAnalyzer -Path scripts -Recurse -Settings scripts/PSScriptAnalyzerSettings.psd1 -EnableExit; ./scripts/tests/run.ps1"
+
+  build-macos-universal:
+    name: build macos
+    needs: [changes, verify-tag-signature, rustfmt, shellcheck, powershell]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.result == 'success' &&
+      (needs.verify-tag-signature.result == 'success' || needs.verify-tag-signature.result == 'skipped') &&
+      (needs.rustfmt.result == 'success' || needs.rustfmt.result == 'skipped') &&
+      (needs.shellcheck.result == 'success' || needs.shellcheck.result == 'skipped') &&
+      (needs.powershell.result == 'success' || needs.powershell.result == 'skipped') &&
+      needs.changes.outputs.app == 'true'
+    runs-on: [self-hosted, macOS, arm64]
+    environment: ci
+    timeout-minutes: 120
+    concurrency:
+      group: quip-node-manager-macos
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo-cache
+      CI_COMMIT_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY_CONTENT: ${{ secrets.APPLE_API_KEY_FILE }}
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Build
+        run: bash .github/scripts/macos-ci.sh
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-dmg
+          path: dist/quip-node-manager-macos-universal.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  build-linux:
+    name: build linux ${{ matrix.arch }}
+    needs: [changes, verify-tag-signature, rustfmt, shellcheck, powershell]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.result == 'success' &&
+      (needs.verify-tag-signature.result == 'success' || needs.verify-tag-signature.result == 'skipped') &&
+      (needs.rustfmt.result == 'success' || needs.rustfmt.result == 'skipped') &&
+      (needs.shellcheck.result == 'success' || needs.shellcheck.result == 'skipped') &&
+      (needs.powershell.result == 'success' || needs.powershell.result == 'skipped') &&
+      needs.changes.outputs.app == 'true'
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 120
+    concurrency:
+      group: quip-node-manager-linux-${{ matrix.arch }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: [self-hosted, linux, amd64, docker]
+            image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain:latest
+          - arch: arm64
+            runner: [self-hosted, linux, arm64, docker]
+            image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain:arm64-latest
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.cargo-cache
+      LINUX_ARCH: ${{ matrix.arch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Build bundles
+        run: |
+          set -euo pipefail
+          bun install
+          rm -rf src-tauri/target/release/bundle
+          bun run tauri build
+          mkdir -p dist
+          cp src-tauri/target/release/bundle/appimage/*.AppImage "dist/quip-node-manager-linux-${LINUX_ARCH}.AppImage"
+          cp src-tauri/target/release/bundle/deb/*.deb "dist/quip-node-manager-linux-${LINUX_ARCH}.deb"
+          rpm=$(find src-tauri/target/release/bundle/rpm -name '*.rpm' -print -quit)
+          if [ -z "$rpm" ]; then
+            echo "no RPM in src-tauri/target/release/bundle/rpm" >&2
+            exit 1
+          fi
+          cp "$rpm" "dist/quip-node-manager-linux-${LINUX_ARCH}.rpm"
+          case "$LINUX_ARCH" in
+            x86_64) want="x86-64" ;;
+            arm64) want="aarch64" ;;
+            *) echo "unknown arch ${LINUX_ARCH}" >&2; exit 1 ;;
+          esac
+          file src-tauri/target/release/quip-node-manager > /tmp/file-report
+          cat /tmp/file-report
+          grep -q "$want" /tmp/file-report
+          if [ "$LINUX_ARCH" = "x86_64" ]; then
+            cat > dist/README-linux.txt << 'EOF'
+          Quip Node Manager — Linux
+
+          The file names below are for x86_64. On an arm64 machine, use the
+          files with arm64 in place of x86_64.
+
+          AppImage (any distro):
+            chmod +x quip-node-manager-linux-x86_64.AppImage
+            ./quip-node-manager-linux-x86_64.AppImage
+
+          Debian/Ubuntu (.deb):
+            sudo dpkg -i quip-node-manager-linux-x86_64.deb
+
+          Fedora/RHEL/SUSE (.rpm):
+            sudo rpm --import https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/.gitlab/release-signing-key.asc
+            rpm --checksig quip-node-manager-linux-x86_64.rpm
+            sudo rpm -i quip-node-manager-linux-x86_64.rpm
+
+          Every release also publishes SHA256SUMS and SHA256SUMS.asc.
+          EOF
+          fi
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  build-windows-x86_64:
+    name: build windows
+    needs: [changes, verify-tag-signature, rustfmt, shellcheck, powershell]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.result == 'success' &&
+      (needs.verify-tag-signature.result == 'success' || needs.verify-tag-signature.result == 'skipped') &&
+      (needs.rustfmt.result == 'success' || needs.rustfmt.result == 'skipped') &&
+      (needs.shellcheck.result == 'success' || needs.shellcheck.result == 'skipped') &&
+      (needs.powershell.result == 'success' || needs.powershell.result == 'skipped') &&
+      (needs.changes.outputs.app == 'true' || needs.changes.outputs.windows_sign == 'true')
+    runs-on: [self-hosted, windows, x64, amd64]
+    timeout-minutes: 120
+    concurrency:
+      group: quip-node-manager-windows
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.longPaths
+      GIT_CONFIG_VALUE_0: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          git config core.longPaths true
+          $env:Path = "C:\ProgramData\chocolatey\bin;C:\Program Files\NSIS;C:\Program Files\nodejs;$env:USERPROFILE\.cargo\bin;$env:Path"
+          choco install nodejs-lts rust-ms nsis vcredist140 -y --no-progress
+          $env:Path = "C:\ProgramData\chocolatey\bin;C:\Program Files\NSIS;C:\Program Files\nodejs;$env:USERPROFILE\.cargo\bin;$env:Path"
+          if (-not (Get-Command bun -ErrorAction SilentlyContinue)) { npm install -g bun }
+          $env:Path = "$env:APPDATA\npm;$env:USERPROFILE\.bun\bin;$env:Path"
+          bun install
+          $env:Path = "C:\ProgramData\chocolatey\bin;C:\Program Files\NSIS;C:\Program Files\nodejs;$env:APPDATA\npm;$env:USERPROFILE\.bun\bin;$env:USERPROFILE\.cargo\bin;$env:Path"
+          if (Test-Path src-tauri\target\release\quip-node-manager.exe) {
+            Remove-Item -Force src-tauri\target\release\quip-node-manager.exe
+          }
+          bun run tauri build -- --no-bundle
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item src-tauri\target\release\quip-node-manager.exe dist\quip-node-manager-windows-x86_64.exe
+
+      - name: Upload executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-exe
+          path: dist/quip-node-manager-windows-x86_64.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  sign-windows-x86_64:
+    name: sign windows
+    needs: [changes, build-windows-x86_64]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.build-windows-x86_64.result == 'success' &&
+      (needs.changes.outputs.tag == 'true' ||
+      (github.event_name == 'workflow_dispatch' && inputs.sign_windows))
+    runs-on: [self-hosted, linux, amd64, docker]
+    environment: ci
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-exe
+          path: dist
+
+      - name: Sign
+        env:
+          ESIGNER_ENV: ${{ secrets.ESIGNER_ENV }}
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ESIGNER_ENV:-}" ]; then
+            echo "ESIGNER_ENV is not set." >&2
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$ESIGNER_ENV" != "PROD" ]; then
+            case "$GITHUB_REF_NAME" in
+              *-rc*) echo "release candidate: signing with ESIGNER_ENV=${ESIGNER_ENV}" ;;
+              *)
+                echo "release tag ${GITHUB_REF_NAME} requires ESIGNER_ENV=PROD, got ${ESIGNER_ENV}" >&2
+                exit 1
+                ;;
+            esac
+          fi
+          docker run --rm --entrypoint bash \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            -e ESIGNER_ENV -e ESIGNER_USERNAME -e ESIGNER_PASSWORD \
+            -e ESIGNER_CREDENTIAL_ID -e ESIGNER_TOTP_SECRET \
+            eclipse-temurin@sha256:5726444f65e67c407bac4ff1e036b475051f50bb3840273e81814e77c6fa8ee3 \
+            -lc 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends osslsigncode curl unzip ca-certificates openssl && ./scripts/sign-windows.sh dist/quip-node-manager-windows-x86_64.exe && ./scripts/verify-windows-signing.sh dist/quip-node-manager-windows-x86_64.exe'
+
+      - name: Upload signed executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-exe-signed
+          path: dist/quip-node-manager-windows-x86_64.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  sign-artifacts:
+    name: sign artifacts
+    needs:
+      - changes
+      - build-macos-universal
+      - build-linux
+      - sign-windows-x86_64
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.outputs.tag == 'true' &&
+      needs.build-macos-universal.result == 'success' &&
+      needs.build-linux.result == 'success' &&
+      needs.sign-windows-x86_64.result == 'success'
+    runs-on: [self-hosted, linux, amd64, docker]
+    environment: ci
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download macOS disk image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-dmg
+          path: dist
+
+      - name: Download signed Windows executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-exe-signed
+          path: dist
+
+      - name: Sign RPMs and checksums
+        env:
+          RELEASE_GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          RELEASE_GPG_PASSPHRASE: ${{ secrets.RELEASE_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint bash \
+            -v "${GITHUB_WORKSPACE}:/src" -w /src \
+            -e RELEASE_GPG_PRIVATE_KEY -e RELEASE_GPG_PASSPHRASE \
+            -e GITHUB_WORKSPACE=/src \
+            debian:bookworm-slim \
+            -lc 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq --no-install-recommends gnupg rpm coreutils && bash .github/scripts/sign-release.sh'
+
+      - name: Upload signed release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist
+          path: |
+            dist/
+            release-signing-key.asc
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: GitHub release
+    needs: [changes, sign-artifacts]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      needs.changes.outputs.tag == 'true' &&
+      needs.sign-artifacts.result == 'success'
+    runs-on: [self-hosted, linux, amd64, docker]
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: release-dist
+
+      - name: Release notes
+        run: |
+          set -euo pipefail
+          awk '
+            /^## v/ { n++ }
+            n >= 2 { exit }
+            { print }
+          ' CHANGELOG.md | tail -n +2 |
+            sed "s#/-/raw/main/#/-/raw/${GITHUB_REF_NAME}/#g" > release-notes.md
+          mkdir -p dist
+          if [ -d release-dist/dist ]; then
+            cp -a release-dist/dist/. dist/
+          else
+            find release-dist -type f ! -name 'release-signing-key.asc' -exec cp -t dist {} +
+          fi
+          if [ -f release-dist/release-signing-key.asc ]; then
+            cp release-dist/release-signing-key.asc ./release-signing-key.asc
+          fi
+
+      - name: Publish
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          body_path: release-notes.md
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/quip-node-manager-macos-universal.dmg
+            dist/quip-node-manager-linux-x86_64.AppImage
+            dist/quip-node-manager-linux-x86_64.deb
+            dist/quip-node-manager-linux-x86_64.rpm
+            dist/quip-node-manager-linux-arm64.AppImage
+            dist/quip-node-manager-linux-arm64.deb
+            dist/quip-node-manager-linux-arm64.rpm
+            dist/quip-node-manager-windows-x86_64.exe
+            dist/README-linux.txt
+            dist/SHA256SUMS
+            dist/SHA256SUMS.asc
+            release-signing-key.asc

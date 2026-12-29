@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Quip Node Manager installer for Windows.
-# Usage: irm https://gitlab.com/quip.network/quip-node-manager/-/raw/main/scripts/install.ps1 | iex
+# Usage: irm https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/scripts/install.ps1 | iex
 
 $ErrorActionPreference = "Stop"
 
-$Repo = "quip.network%2Fquip-node-manager"
-$Api = "https://gitlab.com/api/v4/projects/$Repo/releases"
+$Api = "https://api.github.com/repos/QuipNetwork/quip-node-manager/releases?per_page=20"
 $Artifact = "quip-node-manager-windows-x86_64.exe"
 
 # The common name on the Authenticode certificate, as SSL.com issued it. Keep
@@ -145,7 +144,7 @@ function Confirm-SumsSignature(
 # -- Fetch latest release tag ------------------------------------------------
 Info "Fetching latest release..."
 try {
-    $releases = Invoke-RestMethod -Uri $Api -UseBasicParsing
+    $releases = @(Invoke-RestMethod -Uri $Api -UseBasicParsing -Headers @{ "User-Agent" = "quip-install" })
 } catch {
     Fail "Failed to query releases: $_"
 }
@@ -162,11 +161,11 @@ Info "Latest release: $Tag"
 # The exe comes from sign-windows-x86_64, the job that holds the signed
 # binary. build-windows-x86_64 publishes the same file name unsigned, and
 # SHA256SUMS is computed after signing, so that copy passes neither check.
-$Base = "https://gitlab.com/quip.network/quip-node-manager/-/jobs/artifacts/$Tag/raw/dist"
-$Url = "$Base/$Artifact`?job=sign-windows-x86_64"
-$SumsUrl = "$Base/SHA256SUMS?job=sign-artifacts"
-$SigUrl = "$Base/SHA256SUMS.asc?job=sign-artifacts"
-$KeyUrl = "https://gitlab.com/quip.network/quip-node-manager/-/raw/$Tag/.gitlab/release-signing-key.asc"
+$Base = "https://github.com/QuipNetwork/quip-node-manager/releases/download/$Tag"
+$Url = "$Base/$Artifact"
+$SumsUrl = "$Base/SHA256SUMS"
+$SigUrl = "$Base/SHA256SUMS.asc"
+$KeyUrl = "$Base/release-signing-key.asc"
 
 $InstallDir = Join-Path $env:LOCALAPPDATA "QuipNodeManager"
 if (-not (Test-Path $InstallDir)) {

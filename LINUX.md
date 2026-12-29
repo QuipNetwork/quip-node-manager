@@ -152,7 +152,7 @@ CI signs the published RPM in the `sign-artifacts` job. `rpm --checksig` then
 verifies it, once the user imports the public key:
 
 ```bash
-sudo rpm --import https://gitlab.com/quip.network/quip-node-manager/-/raw/main/.gitlab/release-signing-key.asc
+sudo rpm --import https://github.com/QuipNetwork/quip-node-manager/releases/latest/download/release-signing-key.asc
 rpm --checksig quip-node-manager-linux-x86_64.rpm
 ```
 
@@ -182,7 +182,7 @@ and a message that the signature was skipped.
 To verify by hand:
 
 ```bash
-curl -fsSLO https://gitlab.com/quip.network/quip-node-manager/-/raw/main/.gitlab/release-signing-key.asc
+curl -fsSLO https://github.com/QuipNetwork/quip-node-manager/releases/latest/download/release-signing-key.asc
 gpg --import release-signing-key.asc
 gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS

@@ -1,11 +1,10 @@
 #!/usr/bin/env sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Quip Node Manager installer for macOS and Linux.
-# Usage: curl -fsSL https://gitlab.com/quip.network/quip-node-manager/-/raw/main/scripts/install.sh | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/scripts/install.sh | sh
 set -eu
 
-REPO="quip.network%2Fquip-node-manager"
-API="https://gitlab.com/api/v4/projects/${REPO}/releases"
+API="https://api.github.com/repos/QuipNetwork/quip-node-manager/releases?per_page=1"
 
 info()  { printf '\033[1;34m>\033[0m %s\n' "$*"; }
 error() { printf '\033[1;31m!\033[0m %s\n' "$*" >&2; exit 1; }
@@ -28,22 +27,22 @@ esac
 
 # ── Fetch latest release tag ────────────────────────────────────────────────
 info "Fetching latest release..."
-TAG=$(curl -fsSL "$API" | grep -o '"tag_name":"[^"]*"' | head -1 | cut -d'"' -f4)
+TAG=$(curl -fsSL -A quip-install "$API" | grep -o '"tag_name":"[^"]*"' | head -1 | cut -d'"' -f4)
 [ -z "$TAG" ] && error "Could not determine latest release."
 info "Latest release: $TAG"
 
 # ── Build artifact URL ──────────────────────────────────────────────────────
-BASE="https://gitlab.com/quip.network/quip-node-manager/-/jobs/artifacts/${TAG}/raw/dist"
+BASE="https://github.com/QuipNetwork/quip-node-manager/releases/download/${TAG}"
 
 case "$PLATFORM" in
   macos)
     ARTIFACT="quip-node-manager-macos-universal.dmg"
-    URL="${BASE}/${ARTIFACT}?job=build-macos-universal"
+    URL="${BASE}/${ARTIFACT}"
     ;;
   linux)
     # A release carries one Linux build for each architecture accepted above.
     ARTIFACT="quip-node-manager-linux-${ARCH}.AppImage"
-    URL="${BASE}/${ARTIFACT}?job=build-linux-${ARCH}"
+    URL="${BASE}/${ARTIFACT}"
     ;;
 esac
 
@@ -73,9 +72,9 @@ curl -fS --progress-bar -o "$DEST" "$REAL_URL" || error "Download failed."
 # RELEASE_KEY_FINGERPRINT pins the signer. Fetching the key without pinning it
 # would verify only that the file and the key came from the same place.
 RELEASE_KEY_FINGERPRINT="A63860E21E7070C2C26FDA5DC85BEAB01AD9FEE3"
-SUMS_URL="${BASE}/SHA256SUMS?job=sign-artifacts"
-SIG_URL="${BASE}/SHA256SUMS.asc?job=sign-artifacts"
-KEY_URL="https://gitlab.com/quip.network/quip-node-manager/-/raw/${TAG}/.gitlab/release-signing-key.asc"
+SUMS_URL="${BASE}/SHA256SUMS"
+SIG_URL="${BASE}/SHA256SUMS.asc"
+KEY_URL="https://github.com/QuipNetwork/quip-node-manager/releases/download/${TAG}/release-signing-key.asc"
 
 # Every failure from here on discards the download: an unverified artifact
 # left behind in TMPDIR is worse than no artifact at all. SIG, KEY and GPGHOME
