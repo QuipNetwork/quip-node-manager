@@ -23,7 +23,7 @@
 #
 # `make builder-image` builds and pushes the same image from a workstation.
 # That path is a fallback for when the runners are unavailable, and it needs a
-# `docker login registry.gitlab.com` first.
+# `docker login ghcr.io` first.
 #
 # One Dockerfile, two images. `build-toolchain-image` builds it on an amd64
 # runner and `build-toolchain-image-arm64` builds it on an arm64 runner. Each
