@@ -2,9 +2,10 @@ name: CI
 
 on:
   pull_request:
+  # A pull request covers its branch, so a push builds main and tags only.
   push:
     branches:
-      - "**"
+      - main
     tags:
       - "**"
   workflow_dispatch:
@@ -16,13 +17,17 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
     name: changed paths
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, amd64, docker]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -74,7 +79,7 @@ jobs:
               files=$(git diff --name-only HEAD~1 HEAD || git ls-files)
             fi
             printf '%s\n' "$files" > "${RUNNER_TEMP}/changed.txt"
-            if grep -Eq '^(src/|src-tauri/|package\.json|bun\.lock)' "${RUNNER_TEMP}/changed.txt"; then
+            if grep -Eq '^(src/|src-tauri/|vendor/|package\.json|bun\.lock|\.github/workflows/ci\.yml|\.github/scripts/macos-ci\.sh)' "${RUNNER_TEMP}/changed.txt"; then
               app=true
             fi
             if grep -Eq '^(src-tauri/|\.gitlab-ci\.yml|\.github/workflows/)' "${RUNNER_TEMP}/changed.txt"; then
@@ -105,7 +110,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository) &&
       startsWith(github.ref, 'refs/tags/')
-    runs-on: [self-hosted, linux, amd64, docker]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -145,7 +150,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository) &&
       needs.changes.result == 'success' &&
       needs.changes.outputs.rust == 'true'
-    runs-on: [self-hosted, linux, amd64, docker]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -173,7 +178,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository) &&
       needs.changes.result == 'success' &&
       needs.changes.outputs.shell == 'true'
-    runs-on: [self-hosted, linux, amd64, docker]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -198,7 +203,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository) &&
       needs.changes.result == 'success' &&
       needs.changes.outputs.powershell == 'true'
-    runs-on: [self-hosted, linux, amd64, docker]
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -251,6 +256,21 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+          clean: false
+
+      # This runner keeps its disk, so the build folder and the Cargo home stay
+      # for the next job. A release starts from an empty tree.
+      - name: Clean the work folder
+        run: |
+          set -euo pipefail
+          keep=(-e src-tauri/target -e .cargo-cache)
+          used=$(du -sgc src-tauri/target .cargo-cache 2>/dev/null | awk 'END {print $1}') || true
+          echo "kept from earlier jobs: ${used:-0} GiB"
+          if [ "$GITHUB_REF_TYPE" = "tag" ] || [ "${used:-0}" -gt 40 ]; then
+            keep=()
+          fi
+          git clean -ffdxq ${keep[@]+"${keep[@]}"}
+          git submodule foreach --quiet --recursive git clean -ffdxq
 
       - name: Build
         run: bash .github/scripts/macos-ci.sh
@@ -277,22 +297,27 @@ jobs:
       (needs.powershell.result == 'success' || needs.powershell.result == 'skipped') &&
       needs.changes.outputs.app == 'true'
     runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.image }}
+    container:
+      image: ${{ matrix.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 120
     concurrency:
       group: quip-node-manager-linux-${{ matrix.arch }}
       cancel-in-progress: false
     permissions:
       contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x86_64
-            runner: [self-hosted, linux, amd64, docker]
+            runner: ubuntu-24.04
             image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain:latest
           - arch: arm64
-            runner: [self-hosted, linux, arm64, docker]
+            runner: ubuntu-24.04-arm
             image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain:arm64-latest
     env:
       CARGO_HOME: ${{ github.workspace }}/.cargo-cache
@@ -303,6 +328,20 @@ jobs:
         with:
           persist-credentials: false
           submodules: recursive
+
+      # A release builds from an empty tree.
+      - name: Cargo cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] a tag build skips this step
+        with:
+          path: |
+            .cargo-cache/registry/index
+            .cargo-cache/registry/cache
+            .cargo-cache/git/db
+            src-tauri/target
+          key: cargo-linux-${{ matrix.arch }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-linux-${{ matrix.arch }}-
 
       - name: Build bundles
         run: |
@@ -371,7 +410,7 @@ jobs:
       (needs.shellcheck.result == 'success' || needs.shellcheck.result == 'skipped') &&
       (needs.powershell.result == 'success' || needs.powershell.result == 'skipped') &&
       (needs.changes.outputs.app == 'true' || needs.changes.outputs.windows_sign == 'true')
-    runs-on: [self-hosted, windows, x64, amd64]
+    runs-on: windows-2025
     timeout-minutes: 120
     concurrency:
       group: quip-node-manager-windows
@@ -389,18 +428,30 @@ jobs:
           persist-credentials: false
           submodules: recursive
 
+      # A release builds from an empty tree.
+      - name: Cargo cache
+        if: github.ref_type != 'tag'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] a tag build skips this step
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target
+          key: cargo-windows-x86_64-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-windows-x86_64-
+
       - name: Build
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          git config core.longPaths true
-          $env:Path = "C:\ProgramData\chocolatey\bin;C:\Program Files\NSIS;C:\Program Files\nodejs;$env:USERPROFILE\.cargo\bin;$env:Path"
-          choco install nodejs-lts rust-ms nsis vcredist140 -y --no-progress
-          $env:Path = "C:\ProgramData\chocolatey\bin;C:\Program Files\NSIS;C:\Program Files\nodejs;$env:USERPROFILE\.cargo\bin;$env:Path"
-          if (-not (Get-Command bun -ErrorAction SilentlyContinue)) { npm install -g bun }
-          $env:Path = "$env:APPDATA\npm;$env:USERPROFILE\.bun\bin;$env:Path"
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          npm install -g bun@1.3.11 # zizmor: ignore[adhoc-packages] exact version, as in ci-toolchain.Dockerfile
           bun install
-          $env:Path = "C:\ProgramData\chocolatey\bin;C:\Program Files\NSIS;C:\Program Files\nodejs;$env:APPDATA\npm;$env:USERPROFILE\.bun\bin;$env:USERPROFILE\.cargo\bin;$env:Path"
+          # The cache can hold an older executable.
           if (Test-Path src-tauri\target\release\quip-node-manager.exe) {
             Remove-Item -Force src-tauri\target\release\quip-node-manager.exe
           }
@@ -426,7 +477,7 @@ jobs:
       needs.build-windows-x86_64.result == 'success' &&
       (needs.changes.outputs.tag == 'true' ||
       (github.event_name == 'workflow_dispatch' && inputs.sign_windows))
-    runs-on: [self-hosted, linux, amd64, docker]
+    runs-on: ubuntu-24.04
     environment: ci
     timeout-minutes: 30
     permissions:
@@ -495,7 +546,7 @@ jobs:
       needs.build-macos-universal.result == 'success' &&
       needs.build-linux.result == 'success' &&
       needs.sign-windows-x86_64.result == 'success'
-    runs-on: [self-hosted, linux, amd64, docker]
+    runs-on: ubuntu-24.04
     environment: ci
     timeout-minutes: 20
     permissions:
@@ -557,7 +608,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository) &&
       needs.changes.outputs.tag == 'true' &&
       needs.sign-artifacts.result == 'success'
-    runs-on: [self-hosted, linux, amd64, docker]
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write

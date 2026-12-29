@@ -28,9 +28,9 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: [self-hosted, linux, amd64, docker]
+            runner: ubuntu-24.04
           - arch: arm64
-            runner: [self-hosted, linux, arm64, docker]
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,11 +66,11 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: [self-hosted, linux, amd64, docker]
+            runner: ubuntu-24.04
             latest: latest
             prefix: ""
           - arch: arm64
-            runner: [self-hosted, linux, arm64, docker]
+            runner: ubuntu-24.04-arm
             latest: arm64-latest
             prefix: arm64-
     steps:
