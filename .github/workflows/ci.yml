@@ -321,7 +321,6 @@ jobs:
             runner: ubuntu-24.04-arm
             image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain@sha256:0c23c7840f94878cfee70e4c7161350c6a0462a71fb1e6edc15617a28034b217
     env:
-      CARGO_HOME: ${{ github.workspace }}/.cargo-cache
       LINUX_ARCH: ${{ matrix.arch }}
     steps:
       - name: Checkout
@@ -345,8 +344,12 @@ jobs:
             cargo-linux-${{ matrix.arch }}-
 
       - name: Build bundles
+        # The default shell in a container is sh, which has no pipefail.
+        shell: bash
         run: |
           set -euo pipefail
+          # github.workspace is a path of the host, not of the container.
+          export CARGO_HOME="${GITHUB_WORKSPACE}/.cargo-cache"
           bun install
           rm -rf src-tauri/target/release/bundle
           bun run tauri build
