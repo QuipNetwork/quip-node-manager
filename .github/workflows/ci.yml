@@ -312,13 +312,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The toolchain workflow prints the digest of each image that it publishes.
         include:
           - arch: x86_64
             runner: ubuntu-24.04
-            image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain:latest
+            image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain@sha256:4ea5a57aa242d447cc3873e4aa77d6b9c66b795bdc1b054924b001685af92310
           - arch: arm64
             runner: ubuntu-24.04-arm
-            image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain:arm64-latest
+            image: ghcr.io/quipnetwork/quip-node-manager/ci-toolchain@sha256:0c23c7840f94878cfee70e4c7161350c6a0462a71fb1e6edc15617a28034b217
     env:
       CARGO_HOME: ${{ github.workspace }}/.cargo-cache
       LINUX_ARCH: ${{ matrix.arch }}
