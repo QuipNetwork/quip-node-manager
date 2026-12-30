@@ -632,7 +632,7 @@ build-linux-x86_64:
         # Add --cli for terminal UI mode
 
       Fedora/RHEL/SUSE (.rpm):
-        sudo rpm --import https://gitlab.com/quip.network/quip-node-manager/-/raw/main/.gitlab/release-signing-key.asc
+        sudo rpm --import https://github.com/QuipNetwork/quip-node-manager/-/raw/main/.gitlab/release-signing-key.asc
         rpm --checksig quip-node-manager-linux-x86_64.rpm
         sudo rpm -i quip-node-manager-linux-x86_64.rpm
         # Add --cli for terminal UI mode
