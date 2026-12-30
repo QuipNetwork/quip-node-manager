@@ -7,18 +7,18 @@ Desktop application for running and monitoring [Quip](https://github.com/QuipNet
 **macOS / Linux:**
 
 ```sh
-curl -fsSL https://github.com/QuipNetwork/quip-node-manager/-/raw/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/scripts/install.sh | sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://github.com/QuipNetwork/quip-node-manager/-/raw/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/scripts/install.ps1 | iex
 ```
 
 ## Manual Download
 
-Download the latest release from the [Releases page](https://github.com/QuipNetwork/quip-node-manager/-/releases).
+Download the latest release from the [Releases page](https://github.com/QuipNetwork/quip-node-manager/releases).
 
 ### macOS
 
@@ -50,7 +50,7 @@ publisher. SmartScreen may still warn until the certificate builds reputation
 across enough downloads. Click **More info**, then **Run anyway**.
 
 To check a signature or a checksum by hand, see the verification steps on the
-[release page](https://github.com/QuipNetwork/quip-node-manager/-/releases).
+[release page](https://github.com/QuipNetwork/quip-node-manager/releases).
 
 ## Features
 
