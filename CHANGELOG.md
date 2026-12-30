@@ -132,9 +132,9 @@ against `SHA256SUMS` as shown above.
 
 ---
 
-## v0.4.3-rc1
+## v0.4.3
 
-Release candidate for the first signed GitHub Actions release pipeline.
+First signed release built and published from GitHub Actions.
 
 - Build, sign, notarize, and publish macOS universal, Linux x86_64, Linux arm64,
   and Windows x86_64 packages from GitHub Actions.
