@@ -4,7 +4,7 @@
 
 $ErrorActionPreference = "Stop"
 
-$Api = "https://api.github.com/repos/QuipNetwork/quip-node-manager/releases?per_page=20"
+$Api = "https://api.github.com/repos/QuipNetwork/quip-node-manager/releases?per_page=1"
 $Artifact = "quip-node-manager-windows-x86_64.exe"
 
 # The common name on the Authenticode certificate, as SSL.com issued it. Keep
@@ -34,6 +34,20 @@ function Get-ReleaseFile([string]$Url, [string]$OutFile, [string]$What) {
     } catch {
         throw "Could not download ${What}: $($_.Exception.Message)"
     }
+}
+
+# Extract the newest release's tag_name as a single string. Windows PowerShell
+# 5.1 emits a JSON array from Invoke-RestMethod as one unenumerated Object[],
+# so wrapping the result in @(...) creates a nested array whose [0] is the
+# whole list rather than the first release. Unwrap any array layers here.
+function Get-LatestReleaseTag($Response) {
+    $first = $Response
+    while ($first -is [System.Array]) {
+        if ($first.Count -eq 0) { return $null }
+        $first = $first[0]
+    }
+    if ($null -eq $first -or -not $first.tag_name) { return $null }
+    return [string]$first.tag_name
 }
 
 # The SHA-256 digest SHA256SUMS lists for $Name, lowercase, or $null when the
@@ -144,23 +158,18 @@ function Confirm-SumsSignature(
 # -- Fetch latest release tag ------------------------------------------------
 Info "Fetching latest release..."
 try {
-    $releases = @(Invoke-RestMethod -Uri $Api -UseBasicParsing -Headers @{ "User-Agent" = "quip-install" })
+    $releases = Invoke-RestMethod -Uri $Api -UseBasicParsing -Headers @{ "User-Agent" = "quip-install" }
 } catch {
     Fail "Failed to query releases: $_"
 }
 
-if (-not $releases -or $releases.Count -eq 0) {
-    Fail "No releases found."
-}
-
-$Tag = $releases[0].tag_name
+$Tag = Get-LatestReleaseTag $releases
 if (-not $Tag) { Fail "Could not determine latest release tag." }
 Info "Latest release: $Tag"
 
 # -- Build artifact URLs ------------------------------------------------------
-# The exe comes from sign-windows-x86_64, the job that holds the signed
-# binary. build-windows-x86_64 publishes the same file name unsigned, and
-# SHA256SUMS is computed after signing, so that copy passes neither check.
+# GitHub Releases publishes only the signed Windows binary along with
+# SHA256SUMS, SHA256SUMS.asc, and release-signing-key.asc.
 $Base = "https://github.com/QuipNetwork/quip-node-manager/releases/download/$Tag"
 $Url = "$Base/$Artifact"
 $SumsUrl = "$Base/SHA256SUMS"

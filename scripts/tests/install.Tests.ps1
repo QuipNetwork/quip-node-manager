@@ -41,9 +41,13 @@ AfterAll {
 }
 
 Describe 'install.ps1 as a file' {
-    It 'downloads the exe from the signing job, not the build job' {
-        $script:ScriptText | Should -Match '\?job=sign-windows-x86_64'
-        $script:ScriptText | Should -Not -Match 'job=build-windows-x86_64'
+    It 'downloads release assets from GitHub Releases' {
+        $script:ScriptText | Should -Match 'https://github\.com/QuipNetwork/quip-node-manager/releases/download/\$Tag'
+        $script:ScriptText | Should -Not -Match 'gitlab\.com'
+    }
+    It 'extracts the latest release tag via Get-LatestReleaseTag instead of raw array indexing' {
+        $script:ScriptText | Should -Match 'Get-LatestReleaseTag\b'
+        $script:ScriptText | Should -Not -Match '\$releases\[0\]\.tag_name'
     }
     It 'removes temporary directories by literal path, so brackets in TEMP do not defeat cleanup' {
         $removals = @($script:ScriptText -split "`n" | Where-Object { $_ -match '\bRemove-Item\b' })
@@ -74,6 +78,50 @@ Describe 'install.ps1 as a file' {
         $expected | Should -Not -BeNullOrEmpty
         $pinned = [regex]::Match($script:ScriptText, '(?m)^\$ReleaseKeyFingerprint = "([0-9A-F]{40})"$').Groups[1].Value
         $pinned | Should -BeExactly $expected
+    }
+}
+
+Describe 'Get-LatestReleaseTag' {
+    It 'returns the tag from a single release object' {
+        $release = [pscustomobject]@{ tag_name = 'v0.4.3' }
+        $tag = Get-LatestReleaseTag $release
+        $tag | Should -BeExactly 'v0.4.3'
+        $tag | Should -BeOfType [string]
+    }
+    It 'returns the first tag from a flat array of releases' {
+        $releases = @(
+            [pscustomobject]@{ tag_name = 'v0.4.3' },
+            [pscustomobject]@{ tag_name = 'v0.4.3-rc1' },
+            [pscustomobject]@{ tag_name = 'v0.4.2' }
+        )
+        $tag = Get-LatestReleaseTag $releases
+        $tag | Should -BeExactly 'v0.4.3'
+        $tag | Should -BeOfType [string]
+    }
+    It 'unwraps a nested array like Windows PowerShell 5.1 @(Invoke-RestMethod) returns' {
+        $nested = @(
+            , @(
+                [pscustomobject]@{ tag_name = 'v0.4.3' },
+                [pscustomobject]@{ tag_name = 'v0.4.3-rc1' },
+                [pscustomobject]@{ tag_name = 'v0.4.2' }
+            )
+        )
+        $tag = Get-LatestReleaseTag $nested
+        $tag | Should -BeExactly 'v0.4.3'
+        $tag | Should -BeOfType [string]
+    }
+    It 'returns null for null input' {
+        Get-LatestReleaseTag $null | Should -BeNullOrEmpty
+    }
+    It 'returns null for an empty array' {
+        Get-LatestReleaseTag @() | Should -BeNullOrEmpty
+    }
+    It 'returns null for a nested empty array' {
+        Get-LatestReleaseTag @(, @()) | Should -BeNullOrEmpty
+    }
+    It 'returns null when the first release has no tag_name' {
+        $releases = @([pscustomobject]@{ name = 'v0.4.3' })
+        Get-LatestReleaseTag $releases | Should -BeNullOrEmpty
     }
 }
 
