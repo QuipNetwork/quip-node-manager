@@ -12,13 +12,13 @@
 **macOS / Linux:**
 
 ```sh
-curl -fsSL https://gitlab.com/quip.network/quip-node-manager/-/raw/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/scripts/install.sh | sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-irm https://gitlab.com/quip.network/quip-node-manager/-/raw/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/scripts/install.ps1 | iex
 ```
 
 ## Manual Install
@@ -49,7 +49,7 @@ sudo dpkg -i quip-node-manager-linux-x86_64.deb
 A signed `.rpm` package is available for Fedora, RHEL and openSUSE:
 
 ```sh
-sudo rpm --import https://gitlab.com/quip.network/quip-node-manager/-/raw/main/.gitlab/release-signing-key.asc
+sudo rpm --import https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/.gitlab/release-signing-key.asc
 sudo rpm -i quip-node-manager-linux-x86_64.rpm
 ```
 
@@ -76,7 +76,7 @@ Download `SHA256SUMS` and `SHA256SUMS.asc` from this release, then import the
 release key and check both the signature and the checksum:
 
 ```sh
-curl -fsSLO https://gitlab.com/quip.network/quip-node-manager/-/raw/main/.gitlab/release-signing-key.asc
+curl -fsSLO https://raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/.gitlab/release-signing-key.asc
 gpg --import release-signing-key.asc
 gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
@@ -129,6 +129,19 @@ The `.deb` and the AppImage carry no embedded signature. Check those two
 against `SHA256SUMS` as shown above.
 
 </details>
+
+---
+
+## v0.4.3-rc1
+
+Release candidate for the first signed GitHub Actions release pipeline.
+
+- Build, sign, notarize, and publish macOS universal, Linux x86_64, Linux arm64,
+  and Windows x86_64 packages from GitHub Actions.
+- Run the Tauri Cargo build with `--locked`.
+- Point the `vendor/nodes.quip.network` submodule and install documentation URLs
+  to GitHub.
+- Describe beta builds as Beta channel in the UI.
 
 ---
 

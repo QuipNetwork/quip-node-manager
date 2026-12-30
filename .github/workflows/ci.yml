@@ -636,7 +636,7 @@ jobs:
             n >= 2 { exit }
             { print }
           ' CHANGELOG.md | tail -n +2 |
-            sed "s#/-/raw/main/#/-/raw/${GITHUB_REF_NAME}/#g" > release-notes.md
+            sed "s#raw.githubusercontent.com/QuipNetwork/quip-node-manager/main/#raw.githubusercontent.com/QuipNetwork/quip-node-manager/${GITHUB_REF_NAME}/#g" > release-notes.md
           mkdir -p dist
           if [ -d release-dist/dist ]; then
             cp -a release-dist/dist/. dist/
