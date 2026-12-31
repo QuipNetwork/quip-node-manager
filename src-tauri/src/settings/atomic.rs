@@ -18,6 +18,7 @@ fn replace(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::
     // Stage beside the destination, including when data lives on an external drive.
     let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    // If writing or syncing fails before persist, NamedTempFile's Drop removes the temp file.
     write(staged.as_file_mut())?;
     staged.as_file().sync_all()?;
     staged.persist(target).map_err(|e| e.error)?;
