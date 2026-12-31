@@ -15,6 +15,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tempfile = "3"
 # `devtools` enables right-click → Inspect in release builds too (not just
 # debug). Kept on through the rc series to debug platform-specific UI issues;
 # revisit for GA.

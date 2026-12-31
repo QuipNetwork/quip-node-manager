@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use serde::{Deserialize, Serialize};
+mod atomic;
 use std::fs;
 use std::path::PathBuf;
 
@@ -587,7 +588,7 @@ fn save_bootstrap(cfg: &BootstrapConfig) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let content = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(path, content).map_err(|e| e.to_string())
+    atomic::save(&path, content.as_bytes()).map_err(|e| e.to_string())
 }
 
 fn default_data_dir() -> PathBuf {
@@ -634,7 +635,7 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     )?;
     ensure_data_dir()?;
     let content = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(settings_path(), content).map_err(|e| e.to_string())
+    atomic::save(&settings_path(), content.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
