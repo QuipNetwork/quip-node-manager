@@ -197,8 +197,31 @@ case "$PLATFORM" in
     fi
     BASENAME=$(basename "$APP_NAME")
     info "Installing ${BASENAME} to /Applications..."
-    rm -rf "/Applications/${BASENAME}"
-    cp -R "$APP_NAME" /Applications/
+    TARGET="/Applications/${BASENAME}"
+    STAGE=""
+    cleanup_install() {
+      hdiutil detach "$MOUNT_DIR" -quiet 2>/dev/null || true
+      [ -n "$STAGE" ] || return 0
+      if [ -e "$STAGE/previous" ] || [ -L "$STAGE/previous" ]; then
+        if [ -e "$TARGET" ] || [ -L "$TARGET" ] ||
+          ! mv "$STAGE/previous" "$TARGET"; then
+          info "Previous app retained at $STAGE/previous" >&2
+          return 1
+        fi
+      fi
+      rm -rf "$STAGE"
+    }
+    trap cleanup_install EXIT
+    trap 'exit 1' HUP INT TERM
+    # Keep both renames on the Applications volume. Copy before touching the live app.
+    STAGE=$(mktemp -d /Applications/.quip-install.XXXXXXXX)
+    cp -R "$APP_NAME" "$STAGE/new"
+    if [ -e "$TARGET" ] || [ -L "$TARGET" ]; then
+      mv "$TARGET" "$STAGE/previous"
+    fi
+    mv "$STAGE/new" "$TARGET"
+    trap - EXIT HUP INT TERM
+    rm -rf "$STAGE"
     hdiutil detach "$MOUNT_DIR" -quiet 2>/dev/null || true
     rm -f "$DEST"
     info "Installed to /Applications/${BASENAME}"
