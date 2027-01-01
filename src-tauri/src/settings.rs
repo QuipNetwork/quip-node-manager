@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use serde::{Deserialize, Serialize};
 mod atomic;
+#[cfg(test)]
+mod persistence_tests;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ─── Run mode ───────────────────────────────────────────────────────────────
 
@@ -613,13 +615,21 @@ fn settings_path() -> PathBuf {
     data_dir().join("app-settings.json")
 }
 
+fn read_settings(path: &Path) -> Result<AppSettings, String> {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            format!(
+                "Cannot parse {}: {e}. Back up and repair the file before saving.",
+                path.display()
+            )
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(AppSettings::default()),
+        Err(e) => Err(format!("Cannot read {}: {e}", path.display())),
+    }
+}
+
 pub fn load_settings() -> AppSettings {
-    let path = settings_path();
-    let mut settings = if let Ok(content) = fs::read_to_string(&path) {
-        serde_json::from_str(&content).unwrap_or_default()
-    } else {
-        AppSettings::default()
-    };
+    let mut settings = read_settings(&settings_path()).unwrap_or_default();
     // Native mode is only supported on macOS
     if !cfg!(target_os = "macos") {
         settings.run_mode = RunMode::Docker;
@@ -634,8 +644,15 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
         settings.tls_enabled,
     )?;
     ensure_data_dir()?;
+    save_settings_at(&settings_path(), settings)
+}
+
+fn save_settings_at(path: &Path, settings: &AppSettings) -> Result<(), String> {
+    // Even switching tabs triggers a save. Never overwrite a file we cannot load
+    // with the in-memory defaults returned by load_settings.
+    read_settings(path)?;
     let content = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    atomic::save(&settings_path(), content.as_bytes()).map_err(|e| e.to_string())
+    atomic::save(path, content.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
