@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { applyPortEdits, collectPortEdits, renderPortControls } from './service-ports.js';
+import { collectGpuEdits, imageTagForSurvey } from './gpu-settings.js';
 
 // Tauri IPC bridge
 const invoke =
@@ -739,37 +740,6 @@ document.getElementById('gpu-utilization').addEventListener('input', () => {
 
 // ─── Collect form → NodeConfig ────────────────────────────────────────────────
 function collectConfig() {
-  const gpuUtilization = parseInt(document.getElementById('gpu-utilization')?.value) || 80;
-  const gpuYielding = document.getElementById('gpu-yielding')?.checked ?? false;
-  const survey = state.hardwareSurvey;
-  const gpuBackend = survey?.gpu_backend === 'metal' ? 'mps' : 'local';
-
-  // Build per-device configs from the toggle checkboxes. Those only exist
-  // once the hardware survey has answered, so until then (or for good, when
-  // the survey failed) keep the saved list. Rebuilding from an empty page
-  // would drop every GPU from config.toml on a Start in that window, and
-  // with CPU mining off the miner then has nothing to launch.
-  const gpuDeviceConfigs = [];
-  if (!survey) {
-    gpuDeviceConfigs.push(...(state.settings?.node_config?.gpu_device_configs || []));
-  }
-  document.querySelectorAll('.gpu-device-toggle').forEach((cb) => {
-    gpuDeviceConfigs.push({
-      index: parseInt(cb.dataset.index),
-      enabled: cb.checked,
-      utilization: gpuUtilization,
-      yielding: gpuYielding,
-    });
-  });
-
-  // Metal tuning is a standalone single-GPU config (the [metal] section).
-  // utilization and yielding are shared with the slider above, and are the
-  // only two keys the Metal backend reads.
-  const metalConfig = {
-    utilization: gpuUtilization,
-    yielding: gpuYielding,
-  };
-
   const qpuToken = document.getElementById('qpu-api-key')?.value?.trim() ?? '';
   const dwaveConfig = qpuToken
     ? {
@@ -824,11 +794,7 @@ function collectConfig() {
     // Empty means "no choice" — the backend then leaves the section's `binary`
     // key out in Docker so the image's own default applies. Never send "".
     cpu_solver: document.getElementById('cpu-solver')?.value || null,
-    cuda_solver: document.getElementById('cuda-solver')?.value || null,
-    metal_solver: document.getElementById('metal-solver')?.value || null,
-    gpu_backend: gpuBackend,
-    gpu_device_configs: gpuDeviceConfigs,
-    metal_config: metalConfig,
+    ...collectGpuEdits(state.hardwareSurvey, document),
     dwave_config: dwaveConfig,
     timeout: base.timeout ?? 3,
     heartbeat_interval: base.heartbeat_interval ?? 15,
@@ -845,9 +811,9 @@ function applyFormToSettings() {
   // Image is auto-derived from the GPU config: CUDA when any NVIDIA GPU is
   // enabled, CPU otherwise. D-Wave mining is a config.toml [dwave] concern,
   // not a separate image.
-  const hasEnabledCuda = (state.settings.node_config.gpu_device_configs || [])
-    .some((d) => d.enabled) && state.hardwareSurvey?.gpu_backend === 'cuda';
-  state.settings.image_tag = hasEnabledCuda ? 'cuda' : 'cpu';
+  state.settings.image_tag = imageTagForSurvey(
+    state.hardwareSurvey, state.settings.node_config, state.settings.image_tag,
+  );
 
   state.settings.tls_enabled =
     document.getElementById('tls-enabled')?.checked ?? false;
@@ -869,14 +835,12 @@ async function refreshServicePortControls() {
   renderPortControls(document.getElementById('service-port-controls'), controls);
 }
 
-// GPU tuning: for Metal, utilization/yielding come from metal_config; for
-// CUDA, from the first enabled device (or defaults). Which of the two applies
-// is only known once the hardware survey has answered, and the form is
-// populated before that, so this runs again when the survey lands. Reading
-// the CUDA slot on a Mac before then showed Yielding off on every restart,
-// and the next Save wrote that back into metal_config.
+// Use the saved backend until detection finishes, then refresh the controls
+// from the backend detected on this machine.
 function populateGpuTuning(c) {
-  const isMetal = state.hardwareSurvey?.gpu_backend === 'metal';
+  const isMetal = state.hardwareSurvey
+    ? state.hardwareSurvey.gpu_backend === 'metal'
+    : c.gpu_backend === 'mps';
   const metalCfg = c.metal_config ?? {};
   const gpuCfg = (c.gpu_device_configs || []).find((d) => d.enabled) || (c.gpu_device_configs || [])[0];
   const savedUtil = isMetal ? (metalCfg.utilization ?? 100) : (gpuCfg?.utilization ?? 80);
