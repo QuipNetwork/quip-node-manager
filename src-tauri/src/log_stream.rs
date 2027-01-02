@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 use serde::Serialize;
 use std::borrow::Cow;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -347,7 +347,7 @@ fn entry_from_merged_line(line: &str) -> LogEntry {
 
 // ─── File tailing ────────────────────────────────────────────────────────────
 
-/// Identity of whatever file currently sits at `path`.
+/// Compare the open file with the current path using their respective metadata.
 ///
 /// Length alone cannot detect the collector's rename-then-SIGHUP rotation: the
 /// replacement file can already be longer than our offset in the renamed one by
@@ -358,14 +358,13 @@ fn entry_from_merged_line(line: &str) -> LogEntry {
 /// Windows has no cheap stable equivalent through `std`, so this reports `None`
 /// there and the length check below remains the only signal.
 #[cfg(unix)]
-fn file_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).ok()?;
     Some((meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
-fn file_identity(_path: &std::path::Path) -> Option<(u64, u64)> {
+fn file_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 
@@ -407,8 +406,10 @@ where
         }
     }
 
-    let mut pos = file.seek(SeekFrom::End(0)).unwrap_or(0);
-    let mut identity = file_identity(path);
+    // Backfill may have taken long enough for writes or rotation. Keep the cursor
+    // and identity of the file we actually read.
+    let mut pos = file.stream_position().unwrap_or(existing.len() as u64);
+    let mut identity = file.metadata().ok().as_ref().and_then(file_identity);
     let mut buf = String::new();
     loop {
         if *stop.lock().unwrap() {
@@ -416,14 +417,14 @@ where
         }
 
         let reopened = match std::fs::metadata(path) {
-            Ok(meta) => meta.len() < pos || file_identity(path) != identity,
+            Ok(meta) => meta.len() < pos || file_identity(&meta) != identity,
             Err(_) => true,
         };
         if reopened {
             if let Ok(f) = open() {
                 file = f;
                 pos = 0;
-                identity = file_identity(path);
+                identity = file.metadata().ok().as_ref().and_then(file_identity);
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 continue;
@@ -959,6 +960,57 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(3))
             .expect("tailer ignored stop while waiting for the file");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tailer_reads_appends_during_backfill() {
+        check_backfill_handoff(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tailer_follows_rotation_during_backfill() {
+        check_backfill_handoff(true);
+    }
+
+    fn check_backfill_handoff(rotate: bool) {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("current.log");
+        std::fs::write(&path, "before\n").unwrap();
+        let stop = Mutex::new(false);
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                tail_file(&path, &stop, &parse_log_line, &|entry| {
+                    // Change the file inside the backfill callback, before live polling starts.
+                    if entry.message == "before" {
+                        if rotate {
+                            std::fs::rename(&path, dir.path().join("old.log")).unwrap();
+                            std::fs::write(&path, "after rotation\n").unwrap();
+                        } else {
+                            let mut file = std::fs::OpenOptions::new()
+                                .append(true)
+                                .open(&path)
+                                .unwrap();
+                            writeln!(file, "after append").unwrap();
+                        }
+                        return true;
+                    }
+                    tx.send(entry.message).unwrap();
+                    false
+                });
+            });
+            let result = rx.recv_timeout(std::time::Duration::from_secs(3));
+            *stop.lock().unwrap() = true;
+            let expected = if rotate {
+                "after rotation"
+            } else {
+                "after append"
+            };
+            assert_eq!(result.unwrap(), expected);
+        });
     }
 
     /// The collector rotates by renaming the live file and signalling
