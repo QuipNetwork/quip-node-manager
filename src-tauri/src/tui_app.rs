@@ -304,11 +304,19 @@ impl FormState {
             Some(q) => q.clone(),
             None => DwaveConfig::default(),
         };
-        let first_gpu = nc
-            .gpu_device_configs
-            .iter()
-            .find(|d| d.enabled)
-            .or_else(|| nc.gpu_device_configs.first());
+        // Metal reads its own tuning. The device list may contain only survey defaults.
+        let (gpu_utilization, gpu_yielding) = match nc.gpu_backend {
+            crate::settings::GpuBackend::Mps => {
+                (nc.metal_config.utilization, nc.metal_config.yielding)
+            }
+            _ => nc
+                .gpu_device_configs
+                .iter()
+                .find(|d| d.enabled)
+                .or_else(|| nc.gpu_device_configs.first())
+                .map(|d| (d.utilization, d.yielding))
+                .unwrap_or((80, false)),
+        };
         let run_mode_idx = match s.run_mode {
             RunMode::Docker => 0,
             RunMode::Native => 1,
@@ -344,8 +352,8 @@ impl FormState {
             cpu_solver: nc.cpu_solver.clone().unwrap_or_default(),
             cuda_solver: nc.cuda_solver.clone().unwrap_or_default(),
             metal_solver: nc.metal_solver.clone().unwrap_or_default(),
-            gpu_utilization: first_gpu.map(|d| d.utilization).unwrap_or(80),
-            gpu_yielding: first_gpu.map(|d| d.yielding).unwrap_or(false),
+            gpu_utilization,
+            gpu_yielding,
             qpu_api_key: dw.token,
             qpu_budget: dw.budget,
             qpu_budget_reset_day: dw.budget_reset_day.to_string(),
@@ -1653,6 +1661,8 @@ fn merge_surveyed_gpus(
     node_config: &mut crate::settings::NodeConfig,
     survey: &crate::hardware::HardwareSurvey,
 ) {
+    // Use the same backend at form initialization and when applying the form.
+    node_config.gpu_backend = gpu_backend_from_survey(&survey.gpu_backend);
     for dev in &survey.gpu_devices {
         if !node_config
             .gpu_device_configs
@@ -1996,6 +2006,60 @@ mod tests {
         let mut nc = nc_with_gpus(2, true);
         toggle_gpu_device(&mut nc.gpu_device_configs, 9);
         assert!(nc.gpu_device_configs.iter().all(|d| d.enabled));
+    }
+
+    #[test]
+    fn metal_start_preserves_saved_tuning_after_device_discovery() {
+        use crate::hardware::{GpuDevice, HardwareSurvey};
+        use crate::settings::{GpuBackend, UpdateChannel};
+
+        let survey = HardwareSurvey {
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            cpu_count: 8,
+            gpu_backend: "metal".into(),
+            gpu_devices: vec![GpuDevice {
+                index: 0,
+                name: "Apple GPU".into(),
+                memory_mb: None,
+            }],
+            docker_available: false,
+            docker_version: None,
+            python_available: false,
+            python_version: None,
+            recommended_mode: RunMode::Native,
+        };
+        for backend in [GpuBackend::Mps, GpuBackend::Local] {
+            let mut settings = AppSettings {
+                run_mode: RunMode::Native,
+                node_config: nc_with_gpus(0, false),
+                ..Default::default()
+            };
+            settings.node_config.gpu_backend = backend;
+            settings.node_config.metal_config.utilization = 5;
+            settings.node_config.metal_config.yielding = true;
+
+            merge_surveyed_gpus(&mut settings.node_config, &survey);
+            let form = FormState::from_settings(&settings);
+            form.apply_to_settings(&mut settings, &survey.gpu_backend, UpdateChannel::Release);
+            let metal = &settings.node_config.metal_config;
+            assert_eq!((metal.utilization, metal.yielding), (5, true));
+        }
+    }
+
+    #[test]
+    fn cuda_form_prefers_the_first_enabled_device_over_metal_tuning() {
+        let mut settings = AppSettings {
+            node_config: nc_with_gpus(2, false),
+            ..Default::default()
+        };
+        settings.node_config.metal_config.utilization = 5;
+        let device = &mut settings.node_config.gpu_device_configs[1];
+        device.enabled = true;
+        device.utilization = 45;
+        device.yielding = true;
+        let form = FormState::from_settings(&settings);
+        assert_eq!((form.gpu_utilization, form.gpu_yielding), (45, true));
     }
 
     /// Metal reads `[metal]`, not the per-device list, so the TUI slider did
